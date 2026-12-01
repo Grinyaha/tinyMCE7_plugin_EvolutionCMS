@@ -5,7 +5,7 @@
  * WYSYWIG for your ❤️Evolution CMS
  *
  * @category    plugin
- * @version     1.02
+ * @version     1.03
  * @license     http://www.gnu.org/copyleft/gpl.html GNU Public License (GPL)
  * @package     evo
  * @internal    @events OnRichTextEditorInit,OnRichTextEditorRegister,OnInterfaceSettingsRender
@@ -15,7 +15,7 @@
  * @reportissues https://github.com/Grinyaha/tinyMCE7_plugin_EvolutionCMS
  * @documentation README.md
  * @author      plugin author Alexander Grishin (Grinyaha)
- * @lastupdate  23/03/2026
+ * @lastupdate  01/12/2026
  */
 
 require MODX_BASE_PATH.'assets/plugins/tinymce7/plugin.tinymce7.php';

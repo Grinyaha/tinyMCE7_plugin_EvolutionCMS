@@ -1,7 +1,7 @@
 <?php
 /**
  * TinyMCE 7 Configuration with Monaco Editor Plugin
- * version 1.02
+ * version 1.03
  */
 
 if(!defined('MODX_BASE_PATH')){die('What are you doing? Get out of here!');}
@@ -32,37 +32,192 @@ switch (evo()->event->name) {
             }
             $initvs = implode(',', $initvs);
 
+            $which_browser = evo()->getConfig('which_browser');
+
             $output = '
 
 <script src="/assets/plugins/tinymce7/tinymce.min.js"></script>
 <script>
-    let editorCallback = null;
-    let currentFieldId = null;
+    // ============================================================
+    // FILE PICKER ДЛЯ TINYMCE 7 — УНИВЕРСАЛЬНЫЙ
+    // ============================================================
+
+    let tinymceFilePickerCallback = null;
+    let tinymceFilePickerFieldId = null;
+    let tinymceFilePickerWin = null;
+    let tinymceFilePickerCleanup = null;
+
+    // ---- Нормализация URL: гарантируем ведущий "/" ----
+    function tinymceNormalizeUrl(url) {
+        if (typeof url !== "string") return url;
+        url = url.trim();
+        if (url === "") return url;
+
+        // Абсолютные URL с протоколом не трогаем
+        if (/^(https?:)?\/\//i.test(url)) return url;
+        // data:, blob:, mailto: и т.п. не трогаем
+        if (/^[a-z][a-z0-9+.-]*:/i.test(url)) return url;
+
+        // Убираем ведущие ./ и ../
+        url = url.replace(/^(\.\.?\/)+/, "");
+
+        // Добавляем ведущий слэш, если его нет
+        if (url.charAt(0) !== "/") {
+            url = "/" + url;
+        }
+        return url;
+    }
+
+    function tinymceApplyFilePickerUrl(url) {
+        if (typeof tinymceFilePickerCallback !== "function") return false;
+        const cb = tinymceFilePickerCallback;
+        tinymceFilePickerCallback = null;
+        tinymceFilePickerFieldId = null;
+        if (typeof tinymceFilePickerCleanup === "function") {
+            try { tinymceFilePickerCleanup(); } catch(e) {}
+            tinymceFilePickerCleanup = null;
+        }
+        cb(tinymceNormalizeUrl(url));   // нормализация здесь
+        return true;
+    }
+
+    // ---- Мост для responsive_filemanager_callback (оборачиваем, не заменяем) ----
+    (function installRfmCallbackBridge() {
+        const prev = window.responsive_filemanager_callback;
+        window.responsive_filemanager_callback = function(fieldId, url) {
+            if (tinymceFilePickerFieldId && fieldId === tinymceFilePickerFieldId) {
+                let pickedUrl = url;
+                if (!pickedUrl) {
+                    const el = document.getElementById(fieldId);
+                    if (el) pickedUrl = el.value;
+                }
+                if (pickedUrl) {
+                    tinymceApplyFilePickerUrl(pickedUrl);
+                    return;
+                }
+            }
+            if (typeof prev === "function") {
+                return prev.apply(this, arguments);
+            }
+        };
+    })();
 
     function openFileManagerForTinyMCE(field_type, callback) {
-        editorCallback = callback;
+        if (typeof tinymceFilePickerCleanup === "function") {
+            try { tinymceFilePickerCleanup(); } catch(e) {}
+        }
 
-        const width = window.innerWidth * 1;
-        const height = window.innerHeight * 0.6;
+        const uniqueFieldId = "tinymce7_picker_" + Date.now() + "_" + Math.floor(Math.random() * 100000);
+        tinymceFilePickerCallback = callback;
+        tinymceFilePickerFieldId = uniqueFieldId;
+
+        const hidden = document.createElement("input");
+        hidden.type = "hidden";
+        hidden.id = uniqueFieldId;
+        hidden.name = uniqueFieldId;
+        hidden.value = "";
+        document.body.appendChild(hidden);
+
+        // ---- Перехват программной записи .value ----
+        let realValue = "";
+        Object.defineProperty(hidden, "value", {
+            configurable: true,
+            get: function() { return realValue; },
+            set: function(v) {
+                realValue = v;
+                if (v && typeof v === "string" && v.trim() !== "") {
+                    setTimeout(function() {
+                        tinymceApplyFilePickerUrl(v);
+                    }, 0);
+                }
+            }
+        });
+
+        // ---- Страховка: перехват SetUrl (штатный filemanager) ----
+        const originalSetUrl = window.SetUrl;
+        const originalLastImageCtrl = window.lastImageCtrl;
+        const originalLastFileCtrl  = window.lastFileCtrl;
+
+        if (field_type === "images") {
+            window.lastImageCtrl = uniqueFieldId;
+        } else {
+            window.lastFileCtrl = uniqueFieldId;
+        }
+
+        window.SetUrl = function(url) {
+            if (url) {
+                hidden.value = url;
+            }
+            window.SetUrl = originalSetUrl;
+            window.lastImageCtrl = originalLastImageCtrl;
+            window.lastFileCtrl  = originalLastFileCtrl;
+        };
+
+        // ---- Очистка ----
+        tinymceFilePickerCleanup = function() {
+            if (window.SetUrl !== originalSetUrl) {
+                window.SetUrl = originalSetUrl;
+            }
+            window.lastImageCtrl = originalLastImageCtrl;
+            window.lastFileCtrl  = originalLastFileCtrl;
+            if (hidden.parentNode) hidden.parentNode.removeChild(hidden);
+            if (tinymceFilePickerWin && !tinymceFilePickerWin.closed) {
+                try { tinymceFilePickerWin.close(); } catch(e) {}
+            }
+            tinymceFilePickerWin = null;
+        };
+
+        // ---- Открываем окно ----
+        const width = Math.round(window.innerWidth * 0.9);
+        const height = Math.round(window.innerHeight * 0.8);
         const screenWidth = window.screen.width;
         const screenHeight = window.screen.height;
-        const left = (screenWidth - width) / 2;
-        const top = (screenHeight - height) / 2;
+        const left = Math.round((screenWidth - width) / 2);
+        const top = Math.round((screenHeight - height) / 2);
 
-        const fieldId = currentFieldId || "default_field_id";
+        const url = "/manager/media/browser/'
+            . $which_browser .
+            '/browser.php?Type=" + field_type
+            + "&field_id=" + encodeURIComponent(uniqueFieldId)
+            + "&popup=1&relative_url=1";
 
-        const url = "/manager/media/browser/'.evo()->getConfig('which_browser').'/browser.php?Type="+field_type+"&field_id=" + encodeURIComponent(fieldId) + "&popup=1&relative_url=1";
+        tinymceFilePickerWin = window.open(
+            url,
+            "Responsive Filemanager",
+            "width=" + width + ",height=" + height
+            + ",resizable=yes,scrollbars=yes,left=" + left + ",top=" + top
+        );
 
-        window.open(url, "Responsive Filemanager", "width=" + width + ",height=" + height + ",resizable=yes,scrollbars=yes,left="+left+",top="+top);
+        // ---- Fallback: окно закрылось без записи ----
+        const pollTimer = setInterval(function() {
+            if (!tinymceFilePickerFieldId) { clearInterval(pollTimer); return; }
+            if (tinymceFilePickerWin && tinymceFilePickerWin.closed) {
+                clearInterval(pollTimer);
+                setTimeout(function() {
+                    if (tinymceFilePickerFieldId && realValue) {
+                        tinymceApplyFilePickerUrl(realValue);
+                    } else if (tinymceFilePickerFieldId) {
+                        if (typeof tinymceFilePickerCleanup === "function") {
+                            try { tinymceFilePickerCleanup(); } catch(e) {}
+                            tinymceFilePickerCleanup = null;
+                        }
+                        tinymceFilePickerCallback = null;
+                        tinymceFilePickerFieldId = null;
+                    }
+                }, 300);
+            }
+        }, 500);
+
+        const baseCleanup = tinymceFilePickerCleanup;
+        tinymceFilePickerCleanup = function() {
+            clearInterval(pollTimer);
+            baseCleanup();
+        };
     }
 
-    function SetUrl(url) {
-        if (editorCallback) {
-            editorCallback(url);
-            editorCallback = null;
-        }
-    }
-
+    // ============================================================
+    // ИНИЦИАЛИЗАЦИЯ TINYMCE
+    // ============================================================
     tinymce.init({
         license_key: "gpl",
         schema: "html5",
@@ -127,30 +282,12 @@ switch (evo()->event->name) {
         // SETUP - ХУКИ СОБЫТИЙ
         // ============================================
         setup: function(editor) {
-            // Событие открытия диалога
-            editor.on("OpenWindow", function(e) {
-                const dialog = document.querySelector(".tox-dialog");
-                if (!dialog) return;
-
-                setTimeout(() => {
-                    const firstInput = dialog.querySelector(\'input[type="url"], input[type="text"]\');
-                    if (firstInput) {
-                        currentFieldId = firstInput.id;
-                    }
-                }, 50);
-            }),
-
-            // Постобработка контента - удаление sandbox из iframe
             editor.on("PostProcess", function (e) {
                 if (e.content) {
                     e.content = e.content.replace(/<iframe(.*?)sandbox=".*?"(.*?)>/g, "<iframe$1$2>");
                 }
             });
 
-            // ============================================
-            // ГОРЯЧАЯ КЛАВИША ДЛЯ MONACO EDITOR
-            // ============================================
-            // Alt+Shift+H - открыть исходный код в Monaco Editor
             editor.shortcuts.add("alt+shift+h", "Открыть исходный код (Monaco Editor)", function() {
                 editor.execCommand("mceMonacoSource");
             });
@@ -180,11 +317,9 @@ switch (evo()->event->name) {
         // PASTE - ОЧИСТКА КОНТЕНТА ИЗ WORD
         // ============================================
         paste_preprocess: function(plugin, args) {
-            // Очистка HTML перед вставкой (например, удаление стилей, классов и т. д.)
             args.content = cleanWordHtml(args.content);
           },
           paste_postprocess: function(plugin, args) {
-            // Дополнительная очистка после вставки (если нужно)
             args.node.innerHTML = cleanWordHtml(args.node.innerHTML);
            }
         });
